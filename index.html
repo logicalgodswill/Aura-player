@@ -32,6 +32,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       margin-bottom: 14px;
     }
     header h1 {
@@ -40,13 +41,14 @@
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
+    .header-actions { display: flex; gap: 8px; }
     .btn {
       background: var(--card);
       color: var(--text);
       border: 1px solid var(--border);
-      padding: 8px 14px;
+      padding: 8px 12px;
       border-radius: 10px;
-      font-size: 0.9rem;
+      font-size: 0.85rem;
       cursor: pointer;
     }
     .btn-primary {
@@ -63,7 +65,7 @@
       margin-bottom: 12px;
     }
     #title { font-size: 1.1rem; font-weight: 700; margin-bottom: 4px; word-break: break-word; }
-    #status { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; }
+    #status { font-size: 0.83rem; color: var(--muted); margin-bottom: 12px; }
     video {
       width: 100%;
       border-radius: 12px;
@@ -103,7 +105,7 @@
       margin-top: 8px;
     }
     .eq-row span { width: 52px; color: var(--muted); }
-    .queue-list { list-style: none; max-height: 200px; overflow-y: auto; margin-top: 8px; }
+    .queue-list { list-style: none; max-height: 220px; overflow-y: auto; margin-top: 8px; }
     .queue-list li {
       padding: 10px;
       border-radius: 8px;
@@ -111,9 +113,11 @@
       cursor: pointer;
       display: flex;
       justify-content: space-between;
+      gap: 8px;
       border-bottom: 1px solid var(--border);
     }
     .queue-list li.active { color: var(--accent); font-weight: 700; }
+    .tag { font-size: 0.72rem; color: var(--muted); flex-shrink: 0; }
     .timer-row { display: flex; gap: 8px; margin-top: 10px; align-items: center; font-size: 0.85rem; }
     select {
       background: var(--bg);
@@ -128,14 +132,17 @@
 <body>
   <header>
     <h1>Aura Player</h1>
-    <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">+ Add Files</button>
+    <div class="header-actions">
+      <button class="btn" id="clearBtn" title="Clear saved audio">Clear</button>
+      <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">+ Add</button>
+    </div>
     <input type="file" id="fileInput" accept="audio/*,video/*" multiple />
   </header>
 
   <div class="card">
     <video id="player" playsinline controls></video>
     <div id="title">No track loaded</div>
-    <div id="status">Tap "+ Add Files" to pick music or video from your phone</div>
+    <div id="status">Audio saves locally; videos stay for the current session</div>
 
     <input type="range" id="seek" value="0" min="0" max="100" step="0.1" />
     <div class="time-row">
@@ -174,6 +181,8 @@
   </div>
 
   <script>
+    const DB_NAME = 'AuraPlayerDB';
+    const STORE_NAME = 'audioFiles';
     const player = document.getElementById('player');
     const fileInput = document.getElementById('fileInput');
     const titleEl = document.getElementById('title');
@@ -189,6 +198,53 @@
     let current = -1;
     let audioCtx, bassFilter, midFilter, trebleFilter;
     let sleepTimeout = null;
+    let db = null;
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        if (!('indexedDB' in window)) return resolve(null);
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const database = req.result;
+          if (!database.objectStoreNames.contains(STORE_NAME)) {
+            database.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+          }
+        };
+        req.onsuccess = () => { db = req.result; resolve(db); };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveAudioToDB(file) {
+      if (!db) return null;
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.add({ name: file.name, type: file.type || 'audio/mpeg', blob: file });
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      });
+    }
+
+    async function loadSavedAudio() {
+      if (!db) return [];
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+    }
+
+    async function clearSavedAudio() {
+      if (!db) return;
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).clear();
+        tx.oncomplete = () => resolve();
+      });
+    }
 
     function initAudioGraph() {
       if (audioCtx) return;
@@ -219,7 +275,13 @@
       tracks.forEach((t, i) => {
         const li = document.createElement('li');
         li.className = i === current ? 'active' : '';
-        li.textContent = t.name;
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = t.name;
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = t.isVideo ? 'Session Video' : 'Saved Audio';
+        li.appendChild(nameSpan);
+        li.appendChild(tag);
         li.onclick = () => loadTrack(i, true);
         queueEl.appendChild(li);
       });
@@ -232,7 +294,7 @@
       player.src = t.url;
       player.style.display = t.isVideo ? 'block' : 'none';
       titleEl.textContent = t.name;
-      statusEl.textContent = t.isVideo ? 'Local Video' : 'Local Audio';
+      statusEl.textContent = t.isVideo ? 'Local Video (session only)' : 'Saved Audio (persists offline)';
       renderQueue();
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({ title: t.name, artist: 'Aura Player' });
@@ -247,13 +309,32 @@
       playBtn.innerHTML = '&#10074;&#10074;';
     }
 
-    fileInput.onchange = (e) => {
+    fileInput.onchange = async (e) => {
       const files = Array.from(e.target.files);
-      files.forEach((f) => {
-        tracks.push({ name: f.name, url: URL.createObjectURL(f), isVideo: f.type.startsWith('video/') });
-      });
+      for (const f of files) {
+        const isVideo = f.type.startsWith('video/');
+        const url = URL.createObjectURL(f);
+        if (!isVideo) {
+          await saveAudioToDB(f);
+        }
+        tracks.push({ name: f.name, url, isVideo });
+      }
       if (current === -1 && tracks.length) loadTrack(0, false);
       else renderQueue();
+      fileInput.value = '';
+    };
+
+    document.getElementById('clearBtn').onclick = async () => {
+      await clearSavedAudio();
+      tracks.forEach((t) => URL.revokeObjectURL(t.url));
+      tracks = [];
+      current = -1;
+      player.removeAttribute('src');
+      player.style.display = 'none';
+      titleEl.textContent = 'No track loaded';
+      statusEl.textContent = 'Cleared saved library';
+      playBtn.innerHTML = '&#9654;';
+      renderQueue();
     };
 
     playBtn.onclick = () => {
@@ -262,9 +343,18 @@
       else { player.pause(); playBtn.innerHTML = '&#9654;'; }
     };
 
-    document.getElementById('prevBtn').onclick = () => loadTrack((current - 1 + tracks.length) % tracks.length, true);
-    document.getElementById('nextBtn').onclick = () => loadTrack((current + 1) % tracks.length, true);
-    player.onended = () => loadTrack((current + 1) % tracks.length, true);
+    document.getElementById('prevBtn').onclick = () => {
+      if (!tracks.length) return;
+      loadTrack((current - 1 + tracks.length) % tracks.length, true);
+    };
+    document.getElementById('nextBtn').onclick = () => {
+      if (!tracks.length) return;
+      loadTrack((current + 1) % tracks.length, true);
+    };
+    player.onended = () => {
+      if (!tracks.length) return;
+      loadTrack((current + 1) % tracks.length, true);
+    };
 
     player.ontimeupdate = () => {
       if (player.duration) {
@@ -299,6 +389,19 @@
         navigator.serviceWorker.register('./sw.js').catch(() => {});
       });
     }
+
+    (async () => {
+      await openDB().catch(() => null);
+      const saved = await loadSavedAudio();
+      if (saved.length) {
+        tracks = saved.map((item) => ({
+          name: item.name,
+          url: URL.createObjectURL(item.blob),
+          isVideo: false
+        }));
+        loadTrack(0, false);
+      }
+    })();
   </script>
 </body>
 </html>
